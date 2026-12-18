@@ -153,7 +153,12 @@ export function attemptTrail(a: HikeAttempt) {
 
 export function saveActiveHike(attempt: HikeAttempt | null) {
   if (attempt) {
-    localStorage.setItem(ACTIVE_HIKE_KEY, JSON.stringify(attempt));
+    try {
+      localStorage.setItem(ACTIVE_HIKE_KEY, JSON.stringify(attempt));
+    } catch {
+      // Storage full: keep the hike running in memory rather than crash mid-hike.
+      // The next successful save (or Finish) persists it.
+    }
   } else {
     localStorage.removeItem(ACTIVE_HIKE_KEY);
   }
@@ -183,6 +188,37 @@ export function loadAttempts(): HikeAttempt[] {
 
 export function saveAttempts(attempts: HikeAttempt[]) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(attempts));
+}
+
+export interface SaveFinishedResult {
+  saved: boolean;
+  /** How many hikes had their raw GPS track removed to make room. */
+  tracksDropped: number;
+}
+
+/**
+ * Prepend a finished hike to history. If storage is full, drop raw GPS tracks
+ * (oldest hike first, the new hike last) until it fits. Splits, times and
+ * elevation are always kept.
+ */
+export function saveFinishedAttempt(finished: HikeAttempt): SaveFinishedResult {
+  const list = [finished, ...loadAttempts()];
+  let tracksDropped = 0;
+  for (;;) {
+    try {
+      saveAttempts(list);
+      return { saved: true, tracksDropped };
+    } catch {
+      let idx = -1;
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (list[i].gpsTrack && list[i].gpsTrack!.length > 0) { idx = i; break; }
+      }
+      if (idx === -1) return { saved: false, tracksDropped };
+      const { gpsTrack: _dropped, ...rest } = list[idx];
+      list[idx] = rest;
+      tracksDropped++;
+    }
+  }
 }
 
 export function loadMarkerGps(): MarkerGpsData {
