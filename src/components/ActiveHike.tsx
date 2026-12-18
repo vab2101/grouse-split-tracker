@@ -7,7 +7,7 @@ import {
   Split,
   SplitMode,
   formatDuration,
-  saveAttempts,
+  saveFinishedAttempt,
   loadAttempts,
   createAttempt,
   generateId,
@@ -20,6 +20,7 @@ import {
 } from "@/lib/hike-store";
 import { Play, Square, Flag, Mountain, MapPin, TrendingUp, SkipForward, Satellite, Lock, Unlock, Tag as TagIcon, HelpCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { toast } from "@/hooks/use-toast";
 import {
   getProgressForMarker,
   getMarkerPosition,
@@ -64,7 +65,9 @@ const APPROACH_RADIUS_ACCURACY_FACTOR = 1.0; // shrunk from 1.5 — along-trail 
 const EXIT_INCREASING_FIXES = 2; // consecutive rising-distance fixes that trigger commit
 
 // Throttle for raw GPS track capture (skips fixes arriving faster than this).
-const GPS_TRACK_MIN_INTERVAL_MS = 800;
+const GPS_TRACK_MIN_INTERVAL_MS = 5_000;
+// Elevation samples are also kept on gpsTrack (alt); this coarser series is just a summary.
+const ELEVATION_MIN_INTERVAL_MS = 5_000;
 
 /** Pre-start GPS chip label + color for the start screen. */
 function gpsState(position: GpsPosition | null): { label: string; colorClass: string } {
@@ -161,12 +164,12 @@ export default function ActiveHike({ onFinish, onActiveChange, onHelpOpen, trail
     if (isRunning && attempt && position?.altitude != null) {
       setAttempt((prev) => {
         if (!prev) return prev;
+        const time = Date.now() - prev.startTime;
+        const last = prev.elevationData[prev.elevationData.length - 1];
+        if (last && time - last.time < ELEVATION_MIN_INTERVAL_MS) return prev;
         return {
           ...prev,
-          elevationData: [
-            ...prev.elevationData,
-            { time: Date.now() - prev.startTime, elevation: position.altitude! },
-          ],
+          elevationData: [...prev.elevationData, { time, elevation: position.altitude! }],
         };
       });
     }
@@ -549,10 +552,25 @@ export default function ActiveHike({ onFinish, onActiveChange, onHelpOpen, trail
       completed: true,
       endCoords: endCoords ?? attempt.endCoords,
     };
+    const { saved, tracksDropped } = saveFinishedAttempt(finished);
+    if (!saved) {
+      // Nothing left to trim. Leave the hike running (still in the active slot)
+      // rather than lose it, and tell the user why Finish didn't complete.
+      toast({
+        variant: "destructive",
+        title: "Couldn't save hike",
+        description: `Phone storage for this app is full. Your time was ${formatDuration(finished.totalTime!)} — take a screenshot.`,
+      });
+      return;
+    }
     setIsRunning(false);
     setStartReady(false);
-    const attempts = loadAttempts();
-    saveAttempts([finished, ...attempts]);
+    if (tracksDropped > 0) {
+      toast({
+        title: "Hike saved",
+        description: `Storage was full, so raw GPS tracks were removed from ${tracksDropped} older hike${tracksDropped === 1 ? "" : "s"}. Splits and times are kept.`,
+      });
+    }
     clearActiveHike();
     setAttempt(null);
     onFinish();
